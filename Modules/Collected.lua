@@ -7,6 +7,7 @@ mod.moduleRequired = false;
 
 -- Gold
 local previousGold, earned, batchEarned, sessionEarned;
+local pendingLootGold; -- gold counted at loot time (MO_OPENING_MAIL) whose arrival in the wallet hasn't been seen yet
 -- Items
 local previousFreeSlotsAvailable, itemsGained, batchItemsGained, sessionItemsgained;
 -- Mail
@@ -81,6 +82,7 @@ function mod:MAIL_SHOW()
 		previousGold = GetMoney();
 		earned = 0;
 		batchEarned = 0;
+		pendingLootGold = 0;
 		
 		-- Also listen to the opener so the gold of every mail it loots is accounted for
 		-- right away instead of waiting for the PLAYER_MONEY event (see MO_OPENING_MAIL)
@@ -125,15 +127,28 @@ function mod:PLAYER_MONEY()
 	local currentGold = GetMoney();
 	
 	if currentGold > previousGold then
-		local goldEarned = ( currentGold - previousGold );
+		local change = ( currentGold - previousGold );
 		
-		earned = ( earned + goldEarned );
-		batchEarned = ( batchEarned + goldEarned );
+		-- Part of this increase can be gold that was already counted when the mail was
+		-- looted (see MO_OPENING_MAIL): subtract what is still in flight so it is only
+		-- counted once, and remember only the rest (like gold from mail opened by
+		-- hand). Raising the baseline in MO_OPENING_MAIL instead (the old approach)
+		-- double counted gold whenever money events arrived late, because the
+		-- unconditional baseline update below dragged the raised baseline back down
+		local alreadyCounted = math.min(change, pendingLootGold or 0);
+		pendingLootGold = ( pendingLootGold or 0 ) - alreadyCounted;
 		
-		updated = true;
+		local goldEarned = ( change - alreadyCounted );
 		
-		if self.db.profile.sessionSummary then
-			sessionEarned = ( sessionEarned + goldEarned );
+		if goldEarned > 0 then
+			earned = ( earned + goldEarned );
+			batchEarned = ( batchEarned + goldEarned );
+			
+			updated = true;
+			
+			if self.db.profile.sessionSummary then
+				sessionEarned = ( sessionEarned + goldEarned );
+			end
 		end
 	end
 	
@@ -145,17 +160,17 @@ end
 -- PLAYER_MONEY event: the money update can arrive in a later message than the mail
 -- deletion, so the event can fire after the batch summary has already been printed,
 -- which made the batch summary report less gold than the batch actually contained
--- (the gold then showed up in the next batch or not at all). The money baseline is
--- raised by the same amount, so the PLAYER_MONEY event for this gold produces no
--- extra delta. Gold collected outside of this path (like opening a mail by hand) is
--- still picked up by the PLAYER_MONEY delta
+-- (the gold then showed up in the next batch or not at all). The amount is remembered
+-- as in flight (pendingLootGold) so the PLAYER_MONEY event carrying it later does not
+-- count it a second time. Gold collected outside of this path (like opening a mail by
+-- hand) is still picked up by the PLAYER_MONEY delta
 -- CallbackHandler-1.0 passes the message name as the first argument, so the gold
 -- amount is the second parameter here
 function mod:MO_OPENING_MAIL(message, gold)
 	if gold and gold > 0 then
 		earned = ( earned + gold );
 		batchEarned = ( batchEarned + gold );
-		previousGold = ( previousGold + gold );
+		pendingLootGold = ( pendingLootGold or 0 ) + gold;
 		
 		updated = true;
 		
@@ -255,6 +270,7 @@ function mod:Stop()
 	previousGold = nil;
 	earned = nil;
 	batchEarned = nil;
+	pendingLootGold = nil;
 	
 	-- Items
 	self:UnregisterEvent("BAG_UPDATE");

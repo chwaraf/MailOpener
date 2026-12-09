@@ -18,9 +18,9 @@ function MailOpener:OnInitialize()
 	-- addon becomes active again as soon as a mailbox exists on such a client.
 	if not MailFrame then
 		if MailOpenerIsForever then
-			DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00Mail Opener:|r " .. L["WoW Forever beta has no mailbox yet - Mail Opener is disabled until one is available."]);
+			print("|cffffcc00Mail Opener:|r " .. L["WoW Forever beta has no mailbox yet - Mail Opener is disabled until one is available."]);
 		else
-			DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00Mail Opener:|r " .. L["No mailbox UI on this client - Mail Opener is disabled until one is available."]);
+			print("|cffffcc00Mail Opener:|r " .. L["No mailbox UI on this client - Mail Opener is disabled until one is available."]);
 		end
 		self:SetDisabled("NoMailUI");
 		return;
@@ -382,14 +382,13 @@ function MailOpener:OnEnable()
 		end
 		
 		if isForever then
-			local chatFrame = DEFAULT_CHAT_FRAME or ChatFrame1;
+			-- print() is the channel that provably displays on Forever's custom
+			-- client (the Skipping notifications use it); DEFAULT_CHAT_FRAME may
+			-- not exist or not render there
+			local getMetadata = ( C_AddOns and C_AddOns.GetAddOnMetadata ) or GetAddOnMetadata;
+			local version = getMetadata and getMetadata("MailOpener", "Version");
 			
-			if chatFrame then
-				local getMetadata = ( C_AddOns and C_AddOns.GetAddOnMetadata ) or GetAddOnMetadata;
-				local version = getMetadata and getMetadata("MailOpener", "Version");
-				
-				chatFrame:AddMessage(("|cff33ff99MailOpener|r loaded on Forever, version %s"):format(tostring(version or "unknown (addon folder not named MailOpener?)")));
-			end
+			print(("|cff33ff99MailOpener|r loaded on Forever, version %s"):format(tostring(version or "unknown (addon folder not named MailOpener?)")));
 		end
 	end
 	

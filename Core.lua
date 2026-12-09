@@ -363,6 +363,36 @@ function MailOpener:OnEnable()
 	-- Swap notification sounds that this client doesn't ship for ones it does
 	self:EnsureNotificationSounds();
 	
+	-- One-shot load confirmation on Forever so the actually running build can be
+	-- verified in chat: which TOC Forever loads is hard to observe from outside
+	do
+		local isForever = MailOpenerIsForever;
+		
+		if not isForever then
+			local getBuildInfo = ( C_BuildInfo and C_BuildInfo.GetBuildInfo ) or GetBuildInfo;
+			
+			if getBuildInfo then
+				for i = 1, select("#", getBuildInfo()) do
+					if tonumber(( select(i, getBuildInfo()) )) == 16001 then
+						isForever = true;
+						break;
+					end
+				end
+			end
+		end
+		
+		if isForever then
+			local chatFrame = DEFAULT_CHAT_FRAME or ChatFrame1;
+			
+			if chatFrame then
+				local getMetadata = ( C_AddOns and C_AddOns.GetAddOnMetadata ) or GetAddOnMetadata;
+				local version = getMetadata and getMetadata("MailOpener", "Version");
+				
+				chatFrame:AddMessage(("|cff33ff99MailOpener|r loaded on Forever, version %s"):format(tostring(version or "unknown (addon folder not named MailOpener?)")));
+			end
+		end
+	end
+	
 	if not originalCheckInbox then
 		-- Override the CheckInbox function
 		-- Remember the original

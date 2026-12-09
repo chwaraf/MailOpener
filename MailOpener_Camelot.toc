@@ -2,7 +2,7 @@
 ## Title: Mail Opener
 ## Notes: Mail Opener will automatically retrieve all your mail from the mailbox.
 ## Author: Zerotorescue (at EU - Al'Akir)
-## Version: v1.2.32
+## Version: v1.2.33
 ## SavedVariables: MailOpenerDB
 ## LoadManagers: AddonLoader
 ## X-LoadOn-Slash: /mo, /mailopen, /mailopener

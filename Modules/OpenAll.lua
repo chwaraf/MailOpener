@@ -36,6 +36,100 @@ function mod:OnInitialize()
 	self.db = MailOpener.db:RegisterNamespace("OpenAll", defaults);
 end
 
+-- Find the pager arrows (previous/next page buttons) of the mail frame. Forever runs
+-- the retail engine and its frame names are not published, so check the known retail
+-- and classic names first and otherwise scan the mail frames' buttons for names that
+-- look like pager arrows
+local function findMailPagerButtons()
+	local function byName(names)
+		for _, name in ipairs(names) do
+			local button = _G[name];
+			
+			if button and button:IsVisible() then
+				return button;
+			end
+		end
+	end
+	
+	local prevButton = byName({ "PrevMailButton", "InboxPrevPageButton" });
+	local nextButton = byName({ "NextMailButton", "InboxNextPageButton" });
+	
+	if prevButton and nextButton then
+		return prevButton, nextButton;
+	end
+	
+	local function scan(patterns)
+		for _, parent in ipairs({ MailFrame, InboxFrame }) do
+			if parent then
+				for _, child in ipairs({ parent:GetChildren() }) do
+					local name = child:GetName();
+					
+					if name and child:IsObjectType("Button") and child:IsVisible() then
+						for _, pattern in ipairs(patterns) do
+							if name:find(pattern, 1, true) then
+								return child;
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	
+	prevButton = prevButton or scan({ "Prev", "Back" });
+	nextButton = nextButton or scan({ "Next", "Forward" });
+	
+	return prevButton, nextButton;
+end
+
+-- Place the open all button and return true when it ended up between the pager
+-- arrows. On Forever the button belongs between the back and forth arrows at the
+-- bottom of the inbox: InboxItem7 there is a legacy frame that does not sit at the
+-- visual seventh row, so anchoring below it covers that row. On the classic clients
+-- keep the geometry measured placement: Era/Hardcore end the pane right below the
+-- last slot, so anchoring below it there leaves the button floating under the
+-- window; measure the room below the last slot and use the classic offset from the
+-- pane centre when the button wouldn't fit
+local function anchorOpenAllButton(button)
+	button:ClearAllPoints();
+	
+	if MailOpenerIsForever then
+		local prevButton, nextButton = findMailPagerButtons();
+		
+		if prevButton and nextButton then
+			local gap = ( nextButton:GetLeft() - prevButton:GetRight() );
+			
+			if gap >= 56 then
+				-- Room between the arrows: stretch the button into the gap
+				button:SetPoint("LEFT", prevButton, "RIGHT", 2, 0);
+				button:SetPoint("RIGHT", nextButton, "LEFT", -2, 0);
+				button:SetPoint("TOP", prevButton, "TOP", 0, 0);
+				button:SetPoint("BOTTOM", prevButton, "BOTTOM", 0, 0);
+			else
+				-- The arrows sit close together: shrink the button into the gap so it
+				-- never covers an arrow (the label can stick out of a narrow button)
+				button:SetWidth(math.max(30, gap - 4));
+				
+				local prevX = prevButton:GetCenter();
+				local nextX = nextButton:GetCenter();
+				local scale = ( prevButton:GetEffectiveScale() / button:GetEffectiveScale() );
+				
+				button:SetPoint("CENTER", prevButton, "CENTER", ( ( nextX - prevX ) / 2 ) * scale, 0);
+			end
+			
+			return true;
+		end
+	end
+	
+	if InboxItem7 and (InboxItem7:GetBottom() - InboxFrame:GetBottom()) > 34 then
+		button:SetPoint("TOP", InboxItem7, "BOTTOM", -10, -8);
+	else
+		button:SetPoint("BOTTOM", InboxFrame, "CENTER", -10, -165);
+	end
+	
+	return false;
+end
+
 function mod:OnEnable()
 	self:RegisterEvent("MAIL_SHOW");
 	
@@ -46,18 +140,7 @@ function mod:OnEnable()
 		button:SetText(L["Open all"]);
 		button:SetHeight(26);
 		button:SetWidth(120);
-		-- Place the button under the mail list, adapting to how the client lays the
-		-- inbox pane out. World of Warcraft: Forever leaves room below the last slot,
-		-- so anchoring below it keeps the button clear of the list there; Classic
-		-- Era/Hardcore (and the classic layouts in general) end the pane right below
-		-- the last slot, so anchoring below it there leaves the button floating under
-		-- the window. Measure the room below the last slot and use the classic offset
-		-- from the pane centre when the button wouldn't fit
-		if InboxItem7 and (InboxItem7:GetBottom() - InboxFrame:GetBottom()) > 34 then
-			button:SetPoint("TOP", InboxItem7, "BOTTOM", -10, -8);
-		else
-			button:SetPoint("BOTTOM", InboxFrame, "CENTER", -10, -165);
-		end
+		self.openAllOnPager = anchorOpenAllButton(button);
 		button:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp");
 		button:SetScript("OnClick", function(self, mouseButton)
 			local action = "open";
@@ -334,6 +417,13 @@ end
 
 function mod:MAIL_SHOW()
 	self:Debug("MAIL_SHOW");
+	
+	-- Forever finishes laying its mail frame out around MAIL_SHOW, so the pager
+	-- arrows may not have been findable while the button was built: retry the
+	-- between-the-arrows anchoring until it succeeds
+	if MailOpenerIsForever and self.btnOpenAll and not self.openAllOnPager then
+		self.openAllOnPager = anchorOpenAllButton(self.btnOpenAll);
+	end
 	
 	self:StopOpening(false);
 

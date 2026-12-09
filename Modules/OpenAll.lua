@@ -85,6 +85,43 @@ local function reportAnchorSuccess(detail)
 	DEFAULT_CHAT_FRAME:AddMessage(("|cff33ff99MailOpener|r %s (Forever): open all button %s"):format(getAddonVersion(), detail));
 end
 
+-- Forever runs the retail engine, which mixes forbidden frames into the UI tree:
+-- protected Blizzard frames that throw an "Attempt to access forbidden object"
+-- error on EVERY method call from addon code. The pager search walks that tree,
+-- so all frame access while scanning goes through pcall and forbidden frames are
+-- simply treated as non-candidates
+local function safeFrameCall(frame, method, arg)
+	local ok, result1, result2;
+	
+	if arg ~= nil then
+		ok, result1, result2 = pcall(function()
+			return frame[method](frame, arg);
+		end);
+	else
+		ok, result1, result2 = pcall(function()
+			return frame[method](frame);
+		end);
+	end
+	
+	if ok then
+		return result1, result2;
+	end
+end
+
+local function safeGetChildren(frame)
+	local results = { pcall(function()
+		return frame:GetChildren();
+	end) };
+	
+	if results[1] then
+		table.remove(results, 1);
+		
+		return results;
+	end
+	
+	return {};
+end
+
 -- Diagnostic dump: the clickable named frames of the mail frame tree, so the real
 -- names of Forever's pager arrows can be identified from the chat output
 local function collectMailFrameButtonNames()
@@ -92,11 +129,13 @@ local function collectMailFrameButtonNames()
 	local seen = {};
 	
 	local function add(frame)
-		local name = frame:GetName();
+		local name = safeFrameCall(frame, "GetName");
 		
-		if name and not seen[name] and frame:IsVisible() and ( frame:IsObjectType("Button") or frame:IsMouseEnabled() ) then
-			seen[name] = true;
-			names[#names + 1] = name;
+		if name and not seen[name] and safeFrameCall(frame, "IsVisible") == true then
+			if safeFrameCall(frame, "IsObjectType", "Button") == true or safeFrameCall(frame, "IsMouseEnabled") == true then
+				seen[name] = true;
+				names[#names + 1] = name;
+			end
 		end
 	end
 	
@@ -105,7 +144,7 @@ local function collectMailFrameButtonNames()
 			return;
 		end
 		
-		for _, child in ipairs({ root:GetChildren() }) do
+		for _, child in ipairs(safeGetChildren(root)) do
 			add(child);
 			walk(child, depth + 1);
 		end
@@ -118,14 +157,14 @@ local function collectMailFrameButtonNames()
 	return names;
 end
 
-local function reportAnchorFailure()
+local function reportAnchorFailure(detail)
 	if failureReported or not DEFAULT_CHAT_FRAME then
 		return;
 	end
 	
 	failureReported = true;
 	
-	DEFAULT_CHAT_FRAME:AddMessage(("|cff33ff99MailOpener|r %s (Forever): pager arrows not found, open all button kept at the fallback position"):format(getAddonVersion()));
+	DEFAULT_CHAT_FRAME:AddMessage(("|cff33ff99MailOpener|r %s (Forever): %s, open all button kept at the fallback position"):format(getAddonVersion(), detail));
 	
 	local names = collectMailFrameButtonNames();
 	local chunk = {};
@@ -150,13 +189,17 @@ local PAGER_PATTERNS = { "Prev", "Back", "Next", "Forward", "Arrow", "Pager" };
 -- sitting somewhere over the mail window (the rectangle test keeps other addons'
 -- buttons elsewhere on screen out of the results)
 local function isPagerCandidate(frame)
-	if not frame:IsVisible() then
+	if safeFrameCall(frame, "IsVisible") ~= true then
 		return false;
 	end
 	
-	local name = frame:GetName();
+	local name = safeFrameCall(frame, "GetName");
 	
-	if not name or not ( frame:IsObjectType("Button") or frame:IsMouseEnabled() ) then
+	if not name or name == "" then
+		return false;
+	end
+	
+	if safeFrameCall(frame, "IsObjectType", "Button") ~= true and safeFrameCall(frame, "IsMouseEnabled") ~= true then
 		return false;
 	end
 	
@@ -166,7 +209,7 @@ local function isPagerCandidate(frame)
 		return false;
 	end
 	
-	local x, y = frame:GetCenter();
+	local x, y = safeFrameCall(frame, "GetCenter");
 	
 	if not x or not y then
 		return false;
@@ -190,7 +233,7 @@ local function collectPagerCandidates(root, found, depth)
 		return;
 	end
 	
-	for _, child in ipairs({ root:GetChildren() }) do
+	for _, child in ipairs(safeGetChildren(root)) do
 		if isPagerCandidate(child) then
 			found[#found + 1] = child;
 		end
@@ -210,7 +253,7 @@ local function findMailPagerButtons()
 		for _, name in ipairs(names) do
 			local button = _G[name];
 			
-			if button and button:IsVisible() then
+			if button and safeFrameCall(button, "IsVisible") == true then
 				return button;
 			end
 		end
@@ -229,13 +272,15 @@ local function findMailPagerButtons()
 	collectPagerCandidates(InboxFrame, found, 1);
 	
 	if UIParent then
-		for _, child in ipairs({ UIParent:GetChildren() }) do
+		for _, child in ipairs(safeGetChildren(UIParent)) do
 			if isPagerCandidate(child) then
 				found[#found + 1] = child;
 			end
 		end
 	end
 	
+	-- Candidates passed isPagerCandidate, so they are not forbidden frames and
+	-- their geometry can be read directly
 	local bestPrev, bestNext, bestY;
 	
 	for _, leftFrame in ipairs(found) do
@@ -302,7 +347,7 @@ local function anchorOpenAllButton(button)
 			return true;
 		end
 		
-		reportAnchorFailure();
+		reportAnchorFailure("pager arrows not found");
 	end
 	
 	if InboxItem7 and (InboxItem7:GetBottom() - InboxFrame:GetBottom()) > 34 then
@@ -314,17 +359,34 @@ local function anchorOpenAllButton(button)
 	return false;
 end
 
+-- Anchor the button without ever letting a placement problem kill OnEnable: even
+-- if the discovery threw despite the safe accessors, the button still ends up at
+-- the classic anchor instead of vanishing
+local function safeAnchorOpenAllButton(button)
+	local ok, onPager = pcall(anchorOpenAllButton, button);
+	
+	if not ok then
+		reportAnchorFailure(("placement failed (%s)"):format(tostring(onPager)));
+		button:SetPoint("BOTTOM", InboxFrame, "CENTER", -10, -165);
+		
+		return false;
+	end
+	
+	return onPager;
+end
+
 function mod:OnEnable()
 	self:RegisterEvent("MAIL_SHOW");
 	
 	if not self.btnOpenAll then
 		-- Open all button
 		local button = CreateFrame("Button", "btnMailOpenerOpenAll", InboxFrame, "UIPanelButtonTemplate");
+		self.btnOpenAll = button; -- store before placing: a placement problem must never cost us the button
 		MailOpener:RaiseAboveMailUI(button); -- keep it above the inbox decoration on every client
 		button:SetText(L["Open all"]);
 		button:SetHeight(26);
 		button:SetWidth(120);
-		self.openAllOnPager = anchorOpenAllButton(button);
+		self.openAllOnPager = safeAnchorOpenAllButton(button);
 		button:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp");
 		button:SetScript("OnClick", function(self, mouseButton)
 			local action = "open";
@@ -445,8 +507,6 @@ function mod:OnEnable()
 		button:SetScript("OnLeave", function(self)
 			GameTooltip:Hide();
 		end);
-		
-		self.btnOpenAll = button;
 	end
 	
 	self.btnOpenAll:Show();
@@ -606,7 +666,7 @@ function mod:MAIL_SHOW()
 	-- arrows may not have been findable while the button was built: retry the
 	-- between-the-arrows anchoring until it succeeds
 	if clientIsForever() and self.btnOpenAll and not self.openAllOnPager then
-		self.openAllOnPager = anchorOpenAllButton(self.btnOpenAll);
+		self.openAllOnPager = safeAnchorOpenAllButton(self.btnOpenAll);
 	end
 	
 	self:StopOpening(false);
@@ -1218,10 +1278,12 @@ end
 function mod:SetOpeningStatus(openingStatus)
 	opening = openingStatus;
 	
-	if openingStatus then
-		self.btnOpenAll:SetText(L["Opening..."]);
-	else
-		self.btnOpenAll:SetText(L["Open all"]);
+	if self.btnOpenAll then
+		if openingStatus then
+			self.btnOpenAll:SetText(L["Opening..."]);
+		else
+			self.btnOpenAll:SetText(L["Open all"]);
+		end
 	end
 end
 

@@ -185,9 +185,24 @@ end
 
 local PAGER_PATTERNS = { "Prev", "Back", "Next", "Forward", "Arrow", "Pager" };
 
--- A pager arrow candidate: a visible clickable frame with a pager-like name
--- sitting somewhere over the mail window (the rectangle test keeps other addons'
--- buttons elsewhere on screen out of the results)
+-- Frames that are never pager arrows: our own widgets, Postal's mail buttons (the
+-- addon MailOpener integrates with) and the mail rows plus their attachment icons
+local SKIP_PATTERNS = { "MailOpener", "Postal", "Item" };
+
+local function hasPattern(name, patterns)
+	for _, pattern in ipairs(patterns) do
+		if name:find(pattern, 1, true) then
+			return true;
+		end
+	end
+	
+	return false;
+end
+
+-- A pager arrow candidate: a visible clickable named frame sitting somewhere over
+-- the mail window (the rectangle test keeps other addons' buttons elsewhere on
+-- screen out of the results). Names are NOT filtered here: Forever may call its
+-- arrows anything, so pairing happens by position later
 local function isPagerCandidate(frame)
 	if safeFrameCall(frame, "IsVisible") ~= true then
 		return false;
@@ -195,7 +210,7 @@ local function isPagerCandidate(frame)
 	
 	local name = safeFrameCall(frame, "GetName");
 	
-	if not name or name == "" then
+	if not name or name == "" or hasPattern(name, SKIP_PATTERNS) then
 		return false;
 	end
 	
@@ -219,13 +234,7 @@ local function isPagerCandidate(frame)
 		return false;
 	end
 	
-	for _, pattern in ipairs(PAGER_PATTERNS) do
-		if name:find(pattern, 1, true) then
-			return true;
-		end
-	end
-	
-	return false;
+	return true;
 end
 
 local function collectPagerCandidates(root, found, depth)
@@ -243,11 +252,13 @@ local function collectPagerCandidates(root, found, depth)
 end
 
 -- Find the back and forth pager arrows of the mail frame. Forever runs the retail
--- engine but its frame names are not published, so check the known retail and
--- classic names first and otherwise search the whole mail frame tree (and the top
--- level frames over the mail window) for pager candidates, then pair whichever
--- candidate sits left of another one, preferring the pair closest to the bottom
--- of the window (that is where the pager lives)
+-- engine but its frame names are not published: check the known retail and classic
+-- names first, then search the whole mail frame tree (and the top level frames over
+-- the mail window) for clickable candidates and pair them BY POSITION. The pager is
+-- the bottom-most side-by-side pair in the lower part of the window; pairs whose
+-- names look like pager arrows win, and at the same height the tightest pair wins
+-- (two adjacent arrows rather than a wide accidental combination like another
+-- addon's button plus an arrow)
 local function findMailPagerButtons()
 	local function byName(names)
 		for _, name in ipairs(names) do
@@ -281,27 +292,59 @@ local function findMailPagerButtons()
 	
 	-- Candidates passed isPagerCandidate, so they are not forbidden frames and
 	-- their geometry can be read directly
-	local bestPrev, bestNext, bestY;
+	local mail = MailFrame or InboxFrame;
+	local bottomLimit = mail and ( mail:GetBottom() + ( ( mail:GetTop() - mail:GetBottom() ) * 0.6 ) );
 	
-	for _, leftFrame in ipairs(found) do
-		for _, rightFrame in ipairs(found) do
-			if leftFrame ~= rightFrame and rightFrame:GetLeft() > leftFrame:GetRight() then
-				local _, leftY = leftFrame:GetCenter();
-				local _, rightY = rightFrame:GetCenter();
-				
-				if leftY and rightY and math.abs(leftY - rightY) < 24 then
-					local y = ( leftY + rightY ) / 2;
+	local function bestPair(namedOnly, minGap)
+		local bestPrev, bestNext, bestBucket, bestGap;
+		
+		for _, leftFrame in ipairs(found) do
+			for _, rightFrame in ipairs(found) do
+				if leftFrame ~= rightFrame then
+					local gap = ( rightFrame:GetLeft() - leftFrame:GetRight() );
 					
-					if not bestY or y < bestY then
-						bestPrev, bestNext, bestY = leftFrame, rightFrame, y;
+					if gap >= minGap then
+						local leftName = leftFrame:GetName();
+						local rightName = rightFrame:GetName();
+						
+						if not namedOnly or ( hasPattern(leftName, PAGER_PATTERNS) and hasPattern(rightName, PAGER_PATTERNS) ) then
+							local _, leftY = leftFrame:GetCenter();
+							local _, rightY = rightFrame:GetCenter();
+							
+							if leftY and rightY and math.abs(leftY - rightY) < 24 then
+								local y = ( ( leftY + rightY ) / 2 );
+								
+								if not bottomLimit or y < bottomLimit then
+									-- Lower on the screen wins (WoW y grows upward);
+									-- at the same height the tighter pair wins
+									local bucket = math.floor(y / 8);
+									
+									if not bestBucket or bucket < bestBucket or ( bucket == bestBucket and gap < bestGap ) then
+										bestPrev, bestNext, bestBucket, bestGap = leftFrame, rightFrame, bucket, gap;
+									end
+								end
+							end
+						end
 					end
 				end
 			end
 		end
+		
+		return bestPrev, bestNext;
 	end
 	
-	if bestPrev and bestNext then
-		return bestPrev, bestNext;
+	-- Prefer pairs that look like pager arrows by name, then fall back to purely
+	-- positional pairing for arrows Forever named unexpectedly
+	local patternPrev, patternNext = bestPair(true, 4);
+	
+	if patternPrev and patternNext then
+		return patternPrev, patternNext;
+	end
+	
+	local geoPrev, geoNext = bestPair(false, 12);
+	
+	if geoPrev and geoNext then
+		return geoPrev, geoNext;
 	end
 	
 	return prevButton, nextButton;
@@ -348,6 +391,14 @@ local function anchorOpenAllButton(button)
 		end
 		
 		reportAnchorFailure("pager arrows not found");
+		
+		-- Last resort on Forever: the pager lives at the bottom of the window, so
+		-- park the button at its bottom centre instead of over the mail rows (the
+		-- InboxItem7 geometry below measures a legacy frame on Forever that does
+		-- not sit at the visual seventh row)
+		button:SetPoint("BOTTOM", InboxFrame, "BOTTOM", -10, 10);
+		
+		return false;
 	end
 	
 	if InboxItem7 and (InboxItem7:GetBottom() - InboxFrame:GetBottom()) > 34 then

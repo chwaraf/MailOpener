@@ -36,10 +36,175 @@ function mod:OnInitialize()
 	self.db = MailOpener.db:RegisterNamespace("OpenAll", defaults);
 end
 
--- Find the pager arrows (previous/next page buttons) of the mail frame. Forever runs
--- the retail engine and its frame names are not published, so check the known retail
--- and classic names first and otherwise scan the mail frames' buttons for names that
--- look like pager arrows
+-- Forever detection. The Camelot TOC sets MailOpenerIsForever at load time, but if
+-- the client loaded the plain TOC instead, also recognize Forever by its interface
+-- version: 16001 is unique to Forever (retail reports 11xxxx and the classic
+-- clients 115xx/205xx/304xx/404xx/505xx)
+local function clientIsForever()
+	if MailOpenerIsForever then
+		return true;
+	end
+	
+	local getBuildInfo = ( C_BuildInfo and C_BuildInfo.GetBuildInfo ) or GetBuildInfo;
+	
+	if getBuildInfo then
+		for i = 1, select("#", getBuildInfo()) do
+			if tonumber(( select(i, getBuildInfo()) )) == 16001 then
+				return true;
+			end
+		end
+	end
+	
+	return false;
+end
+
+local addonVersion;
+
+local function getAddonVersion()
+	if not addonVersion then
+		local getMetadata = ( C_AddOns and C_AddOns.GetAddOnMetadata ) or GetAddOnMetadata;
+		
+		addonVersion = ( getMetadata and getMetadata("MailOpener", "Version") ) or "?";
+	end
+	
+	return addonVersion;
+end
+
+-- One-shot chat diagnostics on Forever so a misplacement can be resolved from a
+-- chat copy paste: which build is running, which frames the button was placed
+-- between, or which clickable frames exist when no pager arrows were found
+local successReported, failureReported;
+
+local function reportAnchorSuccess(detail)
+	if successReported or not DEFAULT_CHAT_FRAME then
+		return;
+	end
+	
+	successReported = true;
+	
+	DEFAULT_CHAT_FRAME:AddMessage(("|cff33ff99MailOpener|r %s (Forever): open all button %s"):format(getAddonVersion(), detail));
+end
+
+-- Diagnostic dump: the clickable named frames of the mail frame tree, so the real
+-- names of Forever's pager arrows can be identified from the chat output
+local function collectMailFrameButtonNames()
+	local names = {};
+	local seen = {};
+	
+	local function add(frame)
+		local name = frame:GetName();
+		
+		if name and not seen[name] and frame:IsVisible() and ( frame:IsObjectType("Button") or frame:IsMouseEnabled() ) then
+			seen[name] = true;
+			names[#names + 1] = name;
+		end
+	end
+	
+	local function walk(root, depth)
+		if not root or depth > 4 then
+			return;
+		end
+		
+		for _, child in ipairs({ root:GetChildren() }) do
+			add(child);
+			walk(child, depth + 1);
+		end
+	end
+	
+	walk(MailFrame, 1);
+	walk(InboxFrame, 1);
+	table.sort(names);
+	
+	return names;
+end
+
+local function reportAnchorFailure()
+	if failureReported or not DEFAULT_CHAT_FRAME then
+		return;
+	end
+	
+	failureReported = true;
+	
+	DEFAULT_CHAT_FRAME:AddMessage(("|cff33ff99MailOpener|r %s (Forever): pager arrows not found, open all button kept at the fallback position"):format(getAddonVersion()));
+	
+	local names = collectMailFrameButtonNames();
+	local chunk = {};
+	
+	for i = 1, math.min(#names, 48) do
+		chunk[#chunk + 1] = names[i];
+		
+		if #chunk == 8 then
+			DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99MailOpener|r frames: " .. table.concat(chunk, ", "));
+			chunk = {};
+		end
+	end
+	
+	if #chunk > 0 then
+		DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99MailOpener|r frames: " .. table.concat(chunk, ", "));
+	end
+end
+
+local PAGER_PATTERNS = { "Prev", "Back", "Next", "Forward", "Arrow", "Pager" };
+
+-- A pager arrow candidate: a visible clickable frame with a pager-like name
+-- sitting somewhere over the mail window (the rectangle test keeps other addons'
+-- buttons elsewhere on screen out of the results)
+local function isPagerCandidate(frame)
+	if not frame:IsVisible() then
+		return false;
+	end
+	
+	local name = frame:GetName();
+	
+	if not name or not ( frame:IsObjectType("Button") or frame:IsMouseEnabled() ) then
+		return false;
+	end
+	
+	local mail = MailFrame or InboxFrame;
+	
+	if not mail then
+		return false;
+	end
+	
+	local x, y = frame:GetCenter();
+	
+	if not x or not y then
+		return false;
+	end
+	
+	if x < ( mail:GetLeft() - 80 ) or x > ( mail:GetRight() + 80 ) or y < ( mail:GetBottom() - 80 ) or y > ( mail:GetTop() + 80 ) then
+		return false;
+	end
+	
+	for _, pattern in ipairs(PAGER_PATTERNS) do
+		if name:find(pattern, 1, true) then
+			return true;
+		end
+	end
+	
+	return false;
+end
+
+local function collectPagerCandidates(root, found, depth)
+	if not root or depth > 4 then
+		return;
+	end
+	
+	for _, child in ipairs({ root:GetChildren() }) do
+		if isPagerCandidate(child) then
+			found[#found + 1] = child;
+		end
+		
+		collectPagerCandidates(child, found, depth + 1);
+	end
+end
+
+-- Find the back and forth pager arrows of the mail frame. Forever runs the retail
+-- engine but its frame names are not published, so check the known retail and
+-- classic names first and otherwise search the whole mail frame tree (and the top
+-- level frames over the mail window) for pager candidates, then pair whichever
+-- candidate sits left of another one, preferring the pair closest to the bottom
+-- of the window (that is where the pager lives)
 local function findMailPagerButtons()
 	local function byName(names)
 		for _, name in ipairs(names) do
@@ -58,26 +223,41 @@ local function findMailPagerButtons()
 		return prevButton, nextButton;
 	end
 	
-	local function scan(patterns)
-		for _, parent in ipairs({ MailFrame, InboxFrame }) do
-			if parent then
-				for _, child in ipairs({ parent:GetChildren() }) do
-					local name = child:GetName();
+	local found = {};
+	
+	collectPagerCandidates(MailFrame, found, 1);
+	collectPagerCandidates(InboxFrame, found, 1);
+	
+	if UIParent then
+		for _, child in ipairs({ UIParent:GetChildren() }) do
+			if isPagerCandidate(child) then
+				found[#found + 1] = child;
+			end
+		end
+	end
+	
+	local bestPrev, bestNext, bestY;
+	
+	for _, leftFrame in ipairs(found) do
+		for _, rightFrame in ipairs(found) do
+			if leftFrame ~= rightFrame and rightFrame:GetLeft() > leftFrame:GetRight() then
+				local _, leftY = leftFrame:GetCenter();
+				local _, rightY = rightFrame:GetCenter();
+				
+				if leftY and rightY and math.abs(leftY - rightY) < 24 then
+					local y = ( leftY + rightY ) / 2;
 					
-					if name and child:IsObjectType("Button") and child:IsVisible() then
-						for _, pattern in ipairs(patterns) do
-							if name:find(pattern, 1, true) then
-								return child;
-							end
-						end
+					if not bestY or y < bestY then
+						bestPrev, bestNext, bestY = leftFrame, rightFrame, y;
 					end
 				end
 			end
 		end
 	end
 	
-	prevButton = prevButton or scan({ "Prev", "Back" });
-	nextButton = nextButton or scan({ "Next", "Forward" });
+	if bestPrev and bestNext then
+		return bestPrev, bestNext;
+	end
 	
 	return prevButton, nextButton;
 end
@@ -93,7 +273,7 @@ end
 local function anchorOpenAllButton(button)
 	button:ClearAllPoints();
 	
-	if MailOpenerIsForever then
+	if clientIsForever() then
 		local prevButton, nextButton = findMailPagerButtons();
 		
 		if prevButton and nextButton then
@@ -117,8 +297,12 @@ local function anchorOpenAllButton(button)
 				button:SetPoint("CENTER", prevButton, "CENTER", ( ( nextX - prevX ) / 2 ) * scale, 0);
 			end
 			
+			reportAnchorSuccess(("placed between %s and %s"):format(prevButton:GetName() or "?", nextButton:GetName() or "?"));
+			
 			return true;
 		end
+		
+		reportAnchorFailure();
 	end
 	
 	if InboxItem7 and (InboxItem7:GetBottom() - InboxFrame:GetBottom()) > 34 then
@@ -421,7 +605,7 @@ function mod:MAIL_SHOW()
 	-- Forever finishes laying its mail frame out around MAIL_SHOW, so the pager
 	-- arrows may not have been findable while the button was built: retry the
 	-- between-the-arrows anchoring until it succeeds
-	if MailOpenerIsForever and self.btnOpenAll and not self.openAllOnPager then
+	if clientIsForever() and self.btnOpenAll and not self.openAllOnPager then
 		self.openAllOnPager = anchorOpenAllButton(self.btnOpenAll);
 	end
 	
